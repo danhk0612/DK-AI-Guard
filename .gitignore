@@ -1,0 +1,15 @@
+bin/
+obj/
+.vs/
+*.user
+*.exe
+*.pdb
+*.dll
+.env*
+Reports/
+Quarantine/
+*.log
+*.csv
+*.dat
+*.zip
+*.pfx
