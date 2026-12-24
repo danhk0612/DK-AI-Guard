@@ -12,6 +12,7 @@ try {
  $op=$env:SKILLCHECK_OPERATION
  if($op -eq 'Update'){Update-MpSignature}
  $before=Get-MpComputerStatus
+ if($null -eq $before.AntivirusEnabled){throw 'Defender 상태 미확인'}
  if($op -in 'QuickScan','FullScan','CustomScan'){
   if(!$before.AntivirusEnabled){throw 'Defender 비활성 상태입니다. 사내 백신 정책을 확인하세요.'}
   if($op -eq 'CustomScan'){
@@ -27,15 +28,18 @@ try {
   }
  }
  $s=Get-MpComputerStatus
+ if($null -eq $s.AntivirusEnabled -or $null -eq $s.RealTimeProtectionEnabled){throw 'Defender 보호 상태 미확인'}
  '상태 조회 '+(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')+' | Defender '+$s.AntivirusEnabled+'   실시간 보호 '+$s.RealTimeProtectionEnabled
  if(!$s.AntivirusEnabled -or !$s.RealTimeProtectionEnabled){'!OFF 백신 또는 실시간 보호 비활성. 사내 정책을 확인하세요.'}
  '보안 정보 업데이트 '+$s.AntivirusSignatureLastUpdated+'   재시작 필요 '+$s.RebootRequired
  '빠른 검사 종료 '+$s.QuickScanEndTime+'   전체 검사 종료 '+$s.FullScanEndTime
  $all=@(Get-MpThreat)
  $map=@{}
- foreach($t in $all){$map[[string]$t.ThreatID]=$t.ThreatName}
+ foreach($t in $all){
+   if($null -eq $t.IsActive){throw '활성 위협 상태 미확인'}
+   $map[[string]$t.ThreatID]=$t.ThreatName
+ }
  $active=@($all|Where-Object {$_.IsActive})
- '!COUNT '+$active.Count
  foreach($t in $active){'!ACTIVE '+$t.ThreatName+' | ID '+$t.ThreatID+' | 실행 이력 '+$t.DidThreatExecute
    foreach($v in $t.Resources){if($v){'!PATH '+($v -replace '[\r\n]',' ')}}}
  $since=(Get-Date).AddDays(-7)
@@ -78,7 +82,8 @@ try {
   '실패 관련 원본 경로 '+$seen.Count+'개 (중복 제외, 현재 존재 여부 미확인)'
   foreach($p in ($seen.Keys|Sort-Object)){'!SOURCE '+$p}
  }
-} catch { $_.Exception.Message; exit 1 }";
+ '!COUNT '+$active.Count
+} catch { exit 1 }";
     public static void Parse(SkillScan s, string line)
     {
         int cut = line.IndexOf(' ');
@@ -124,6 +129,8 @@ try {
 
     public static void Run(SkillScan s, string op, string path)
     {
+        s.gotStatus = false;
+        s.active = 0;
         s.Line("DEFENDER", op + " " + path);
         try
         {
@@ -145,19 +152,42 @@ try {
             using (var p = Process.Start(start))
             {
                 var err = p.StandardError.ReadToEndAsync();
-                string line;
-                while ((line = p.StandardOutput.ReadLine()) != null)
-                    Parse(s, line);
-                p.WaitForExit();
-                if (err.Result.Trim().Length > 0)
-                    s.Line("MESSAGE", err.Result.Trim());
-                if (p.ExitCode != 0)
-                    s.Error("Defender 요청 실패. 권한 및 조직 정책을 확인하세요.");
+                ReadResult(s, op, p.StandardOutput, () =>
+                {
+                    p.WaitForExit();
+                    return p.ExitCode == 0 && String.IsNullOrWhiteSpace(err.Result);
+                });
             }
         }
-        catch (Exception e)
+        catch (Exception)
         {
-            s.Error(e.Message);
+            s.Error("Defender 요청 실패. 상태 미확인. 권한 및 조직 정책을 확인하세요.");
         }
+    }
+
+    // A partial stream is not proof of a successful status query.
+    static void ReadResult(SkillScan s, string op, TextReader output, Func<bool> succeeded)
+    {
+        string line, last = null;
+        while ((line = output.ReadLine()) != null)
+        {
+            last = line;
+            if (!line.StartsWith("!COUNT ", StringComparison.Ordinal))
+                Parse(s, line);
+        }
+
+        int count;
+        if (succeeded() && last != null)
+        {
+            if (op == "CustomScan" && last.StartsWith("!PENDING ", StringComparison.Ordinal))
+                return;
+            if (last.StartsWith("!COUNT ", StringComparison.Ordinal) &&
+                int.TryParse(last.Substring(7), out count) && count >= 0)
+            {
+                Parse(s, last);
+                return;
+            }
+        }
+        s.Error("Defender 요청 실패 또는 결과 불완전. 상태 미확인. 권한 및 조직 정책을 확인하세요.");
     }
 }
